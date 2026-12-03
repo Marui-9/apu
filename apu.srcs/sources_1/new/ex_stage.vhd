@@ -15,10 +15,14 @@ entity ex_stage is
     --forwarded values are just rs1 and rs2, but taken from other stages if available
     --so substitute to id_ex_reg.rs1 and rs2
     old_csr_fwd : in unsigned(XLEN-1 downto 0); -- current csr value, forwarded by csr_fw_unit
+    -- interrupt request from trap_unit (masked/allowed there)
+    irq_req   : in std_logic;
+    irq_cause : in std_logic_vector(4 downto 0);
      --
-        ex_mem_next : out ex_mem_t;
-        taken : out std_logic;
-        target : out unsigned(XLEN-1 downto 0)
+    ex_mem_next : out ex_mem_t;
+    taken : out std_logic;
+    target : out unsigned(XLEN-1 downto 0);
+    trap_detect : out std_logic   -- high when a trap/mret carrier is in ex: must bubble the two younger instructions
     );
 end entity;
 architecture Behavioral of ex_stage is
@@ -33,6 +37,16 @@ architecture Behavioral of ex_stage is
     signal new_csr_s : unsigned(XLEN-1 downto 0);  -- csr_unit: what the instruction asks for
     signal csr_wdata_s : unsigned(XLEN-1 downto 0); -- csr_mask: what the csr will really hold
     signal csr_we_s  : std_logic;
+    signal taken_s   : std_logic;                    -- branch unit's own taken, before trap gating
+    signal target_s  : unsigned(XLEN-1 downto 0);
+    --traps
+    signal illegal_s  : std_logic;
+    signal exc_s      : std_logic; -- synch exception raised
+    signal take_irq   : std_logic;-- asynch interrupt accepted on this (valid) instruction
+    signal trap_en_s  : std_logic;
+    signal mret_en_s  : std_logic;
+    signal cause_s    : std_logic_vector(4 downto 0);
+    signal tval_s     : unsigned(XLEN-1 downto 0);
 begin
     --operand muxes: all alu_src_a_t and b cases
     op_a <= id_ex_reg.cur_pc when id_ex_reg.ex.alu_src_a=SRC_A_PC
@@ -66,8 +80,8 @@ begin
         rs2_val => rs2_fwd,
         imm => id_ex_reg.imm,
          --
-        taken => taken,
-        target => target,
+        taken => taken_s,
+        target => target_s,
         link => link_s,
         misaligned => misaligned_s
     );
@@ -86,6 +100,38 @@ begin
 
     csr_wdata_s <= csr_mask(id_ex_reg.csr_addr, new_csr_s, old_csr_fwd);
 
+    ---  traps
+    -- every flag is gated by id_ex_reg.valid 
+    illegal_s <= id_ex_reg.illegal;   -- or illegal csr access?
+    exc_s     <= illegal_s or id_ex_reg.ecall or id_ex_reg.ebreak or misaligned_s;
+
+    -- never accept an interrupt on an mret: the trap would overwrite mepc before mret
+    -- used it. The interrupt just waits one instruction (irq_req is a level).
+    take_irq  <= irq_req and id_ex_reg.valid and not id_ex_reg.instr_is_mret;
+    trap_en_s <= take_irq or (exc_s and id_ex_reg.valid);
+    mret_en_s <= id_ex_reg.instr_is_mret and id_ex_reg.valid;  -- interrupt-on-mret case ignored on purpose
+
+    trap_detect <= trap_en_s or mret_en_s;
+
+    -- an interrupt wins over the instruction's own exception; among exceptions: illegal,
+
+    cause_s <= irq_cause when take_irq = '1' else
+               "00010"   when illegal_s = '1' else          
+               "00000"   when misaligned_s = '1' else      
+               "00011"   when id_ex_reg.ebreak = '1' else -- breakpoint for debugging
+               "01011"; -- ecall from M-mode
+
+    tval_s <= (others => '0')        when take_irq = '1' else
+              unsigned(id_ex_reg.inst) when illegal_s = '1' else
+              target_s               when misaligned_s = '1' else
+              (others => '0');
+
+    -- a trap carrier must not redirect the PC, like an ordinary taken branch would:
+    -- the redirect comes from trap_taken at WB
+    taken  <= taken_s and not trap_en_s;
+    target <= target_s;
+
+    -- the carrier loses all side effects, it is only a message travelling to WB
     ex_mem_next <= (
         valid => id_ex_reg.valid,
         cur_pc => id_ex_reg.cur_pc,
@@ -93,11 +139,19 @@ begin
         rd => id_ex_reg.rd,
         ex_result => ex_result,
         store_data => rs2_fwd,
-        mem        => id_ex_reg.mem,
-        wb         => id_ex_reg.wb,
-        csr_we     => csr_we_s and id_ex_reg.valid,  -- never commit a write for a bubble
+        mem        => (memread  => id_ex_reg.mem.memread  and not trap_en_s,
+                       memwrite => id_ex_reg.mem.memwrite and not trap_en_s,
+                       mem_size => id_ex_reg.mem.mem_size),
+        wb         => (regwrite => id_ex_reg.wb.regwrite and not trap_en_s,
+                       wb_sel   => id_ex_reg.wb.wb_sel),
+        csr_we     => csr_we_s and id_ex_reg.valid and not trap_en_s,  -- never commit a write for a bubble or a trap
         csr_addr   => id_ex_reg.csr_addr,
-        csr_wdata  => csr_wdata_s
+        csr_wdata  => csr_wdata_s,
+        trap_en    => trap_en_s,
+        trap_irq   => take_irq,
+        trap_cause => cause_s,
+        trap_tval  => tval_s,
+        mret_en    => mret_en_s
     );
         
 end Behavioral;

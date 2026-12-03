@@ -93,9 +93,15 @@ type id_ex_t is record
     ex : ex_ctrl_t; --alu control values consumed here, not brought further
     mem: mem_ctrl_t; --carried to mem stage, need to be carried because pipelining
     wb : wb_ctrl_t; --carried to wb stage
-    csr_en   : std_logic;                     -- instruction is a csr one (must be '0' in bubbles)
-    csr_op   : funct3_t;                      -- funct3: 01 write, 10 set, 11 clear; bit 2 = immediate form
-    csr_addr : std_logic_vector(11 downto 0); -- csr read in EX, compared by csr_fw_unit
+    
+    csr_en   : std_logic;  -- instruction is csr 
+    csr_op   : funct3_t;  -- funct3: 01 write, 10 set, 11 clear; bit 2 = immediate form
+    csr_addr : std_logic_vector(11 downto 0); -- csr read in ex, compared by csr_fw_unit
+    
+    ecall : std_Logic;
+    ebreak : std_logic;
+    illegal : std_logic;
+    instr_is_mret : std_logic;
 end record;
 
 --EX/MEM
@@ -110,9 +116,15 @@ type ex_mem_t is record
     mem      : mem_ctrl_t; -- consumed here
     wb       : wb_ctrl_t;
     -- csr write travelling to commit; forwarded by csr_fw_unit
-    csr_we    : std_logic;                       -- write really happens (rs1/uimm /= 0 rule included)
+    csr_we    : std_logic;                       -- write really happens (rs1/uimm different from 0 rule included)
     csr_addr  : std_logic_vector(11 downto 0);
     csr_wdata : unsigned(XLEN-1 downto 0);       -- NEW csr value (not the old one that goes to rd)
+    -- for interrupts
+    trap_en    : std_logic;
+    trap_irq   : std_logic;
+    trap_cause : std_logic_vector(4 downto 0);
+    trap_tval  : unsigned(XLEN-1 downto 0);
+    mret_en    : std_logic;
 end record;
 
 --MEM/WB
@@ -128,6 +140,12 @@ type mem_wb_t is record
     csr_we    : std_logic;                       -- csr regfile write enable at commit
     csr_addr  : std_logic_vector(11 downto 0);
     csr_wdata : unsigned(XLEN-1 downto 0);
+    -- for interrupts
+    trap_en    : std_logic;
+    trap_irq   : std_logic;
+    trap_cause : std_logic_vector(4 downto 0);
+    trap_tval  : unsigned(XLEN-1 downto 0);
+    mret_en    : std_logic;
 end record;
 
 
@@ -152,7 +170,11 @@ constant id_ex_bubble : id_ex_t := (
     wb       => WB_CTRL_NOP,
     csr_en   => '0',
     csr_op   => (others => '0'),
-    csr_addr => (others => '0')
+    csr_addr => (others => '0'),
+    ecall => '0',
+    ebreak => '0',
+    illegal => '0',
+    instr_is_mret => '0'
 );
 
 constant ex_mem_bubble : ex_mem_t := (
@@ -166,7 +188,12 @@ constant ex_mem_bubble : ex_mem_t := (
     wb       => WB_CTRL_NOP,
     csr_we    => '0',
     csr_addr  => (others => '0'),
-    csr_wdata => (others => '0')
+    csr_wdata => (others => '0'),
+    trap_en => '0',
+    trap_irq => '0',
+    trap_cause => (others => '0'),
+    trap_tval => (others => '0'),
+    mret_en => '0'
 );
 
 constant mem_wb_bubble : mem_wb_t := (
@@ -179,12 +206,17 @@ constant mem_wb_bubble : mem_wb_t := (
     inst     => (others => '0'),
     csr_we    => '0',
     csr_addr  => (others => '0'),
-    csr_wdata => (others => '0')
+    csr_wdata => (others => '0'),
+     trap_en => '0',
+    trap_irq => '0',
+    trap_cause => (others => '0'),
+    trap_tval => (others => '0'),
+    mret_en => '0'
 );
 -- csr_mask: turns the value a csr instruction wants to write (new_csr) into the value the
--- csr will really hold after the write (what a read returns). Applied in EX so that the
+--csr will hold after the write (which is what a read should return). It is applied in ex so that the
 -- value forwarded by csr_fw_unit is the same as what csr_regfile would read back.
---   old_csr : current csr value (already forwarded), returned for ignored writes
+--   old_csr is current csr value already forwarded, returned by writes that get ignored
 function csr_mask(addr    : std_logic_vector(11 downto 0);
                   new_csr : unsigned(XLEN-1 downto 0);
                   old_csr : unsigned(XLEN-1 downto 0)) return unsigned;

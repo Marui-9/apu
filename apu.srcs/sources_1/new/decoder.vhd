@@ -34,7 +34,7 @@ use IEEE.NUMERIC_STD.ALL;
 --library UNISIM;
 --use UNISIM.VComponents.all;
 
-entity decoder is
+entity decoder is --quite large indeed
     Port ( 
     inst : in  std_logic_vector(31 downto 0);
     --
@@ -63,9 +63,10 @@ entity decoder is
     uses_rs2 : out std_logic;
     -- for ordering of loads and stores
     fence : out std_logic; 
-    -- for privileged instruction spec later
+    -- for interrupts
     ecall  : out std_logic;   -- environment call, trap mcause 11
-    ebreak : out std_logic;   -- breakpoint, trap mcause 3
+    ebreak : out std_logic; -- breakpoint, trap mcause 3
+    mret   : out std_logic;  -- return from trap (spec 0x30200073)
     -- for zicsr
     csr_en : out std_logic;   -- instruction is a csr one (rs1 index comes from the rs1 output)
     csr_addr : out std_logic_vector(11 downto 0);
@@ -88,7 +89,6 @@ architecture Behavioral of decoder is
     rd       <= inst(11 downto 7);
     mem_size <= funct3;
     process(inst)
-        --variable sign_bit : std_logic;
         --defaults is instruction that does nothing;
         begin
             imm         <= (others => '0');
@@ -111,8 +111,9 @@ architecture Behavioral of decoder is
             illegal <= '0';
             ecall  <= '0';
             ebreak <= '0';
-            
-            case opcode is  
+            mret   <= '0';
+
+            case opcode is
                 when OPCODE_LOAD =>
                     --illegal funct3 check
                     if funct3 = "011" or funct3 = "110" or funct3 = "111" then illegal <= '1';
@@ -152,15 +153,18 @@ architecture Behavioral of decoder is
                     uses_rs1 <= '1';
                     uses_rs2 <= '1';
                 when OPCODE_MISC_MEM =>
-                    -- fence enforces the ordering of memory operations
-                    --  (load-barrier = block all subsequent loads until in-flight ones are completed, 
-                    -- store-barrier = block dispatch of any subsequent stores until all prev stores compelte
-                                    -- and are written to cache
-                    -- or full-barrier = both of above, no load or stores until in-flight ones complete )
-                    -- right now this core is in-order, so fence is essentially a NOP
+                    -- FENCE orders memory and I/O accesses, FENCE.I (Zifencei) makes earlier stores
+                    -- visible to later instruction fetches. Both are NOPs on this core:
+                    --  - FENCE: single in-order hart, no caches or write buffers, so every load,
+                    --    store and device access already completes in program order.
+                    --  - FENCE.I: instruction memory is a separate, read-only memory (no store can
+                    --    change it), so there is nothing to synchronize. If instruction memory ever
+                    --    becomes writable, FENCE.I must flush the pipeline and refetch from pc+4.
+                    -- The reserved fields (imm, rs1, rd) are ignored, as the spec asks for forward
+                    -- compatibility.
                     case funct3 is
-                        when "000"  => fence <= '1'; -- FENCE / FENCE.TSO / PAUSE
-                        when others => illegal <= '1'; -- "001" FENCE.I, "010" CBO.* not implemented yet
+                        when "000" | "001" => fence <= '1'; -- FENCE / FENCE.TSO / PAUSE, FENCE.I
+                        when others => illegal <= '1';      -- "010" CBO.* (Zicbom) not implemented
                     end case;
                 when OPCODE_OP_IMM =>   
                     imm <= unsigned(resize(signed(inst(31 downto 20)), XLEN));
@@ -267,18 +271,20 @@ architecture Behavioral of decoder is
                         illegal <= '1';   -- 0000001 = RV32M (MUL/DIV)
                     end if;
                 when OPCODE_LUI =>
-                    -- loads the immediate into the upper bits of rd, lower 12 bits zeroed
+                    -- load the immediate into the upper bits of rd, lower 12 bits zeroed
                     imm <= unsigned(resize(signed(inst(31 downto 12) & x"000"), XLEN));
                     alu_src_a <= SRC_A_ZERO;   -- 0 + imm = imm to preserve it
                     alu_src_b <= SRC_B_IMM;
                     regwrite <= '1';
                     --defaults for rest
                 when OPCODE_SYSTEM =>
-                    -- RV32I: only ECALL/EBREAK for now
+                    -- RV32I: ECALL/EBREAK only 
                     if inst = x"00000073" then
                         ecall <= '1';
                     elsif inst = x"00100073" then
                         ebreak <= '1';
+                    elsif inst = x"30200073" then
+                        mret <= '1';
                     else
                         case funct3 is
                             when FUNCT3_CSRRW | FUNCT3_CSRRS | FUNCT3_CSRRC |

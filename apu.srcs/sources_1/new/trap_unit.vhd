@@ -38,8 +38,10 @@ entity trap_unit is
     port (
         mem_wb_reg : in mem_wb_t;    -- trap_en, is_mret, trap_irq, trap_cause, csr_we
         ex_mem_reg : in ex_mem_t;    -- csr_we only
-        mtvec, mepc : in unsigned(XLEN-1 downto 0);
-        mie, mip : in unsigned(XLEN-1 downto 0);
+        mtvec : in unsigned(XLEN-1 downto 0);
+        mepc : in unsigned(XLEN-1 downto 0);
+        mie : in unsigned(XLEN-1 downto 0);
+         mip : in unsigned(XLEN-1 downto 0);
         mstatus_mie : in  std_logic;
         --
         trap_taken : out std_logic;
@@ -54,14 +56,16 @@ architecture Behavioral of trap_unit is
     signal base : unsigned(XLEN-1 downto 0); --mtvec without mode bits
     signal offset  : unsigned(XLEN-1 downto 0); --for vectored mode: 4 * cause
     signal pending : unsigned(XLEN-1 downto 0); --=when interrupts are both raised and enabled
+    signal any_pending : std_logic;             -- some interrupt is pending and enabled
+    signal csr_busy    : std_logic;             -- a csr write has not reached the regfile yet
 begin
-    trap_taken <= mem_wb_reg.trap_en or mem_wb_reg.is_mret;
+    trap_taken <= mem_wb_reg.trap_en or mem_wb_reg.mret_en;
 
     -- for pc_next, which may take trap_target among the other options
     base   <= mtvec(XLEN-1 downto 2) & "00";
     offset <= resize(unsigned(mem_wb_reg.trap_cause) & "00", XLEN);
 
-    trap_target <=  mepc when mem_wb_reg.is_mret = '1' 
+    trap_target <=  mepc when mem_wb_reg.mret_en = '1' 
                    else
                     base + offset when mem_wb_reg.trap_irq = '1' and mtvec(0) = '1' 
                    else
@@ -80,5 +84,14 @@ begin
                  "00111";  --only  meaningful while irq_req = 1
 
     
-   -- irq_req <= '0';  -- placeholder: no interrupt is ever requested
+    -- csr write still in flight: mstatus / mie in the regfile may be stale, so do not decide yet.
+    -- (stale in the conservative direction only: waiting costs a few cycles, never a wrong trap)
+    csr_busy <= ex_mem_reg.csr_we or mem_wb_reg.csr_we;
+
+    any_pending <= '1' when pending /= 0 else '0';
+
+    -- an interrupt is requested when globally enabled (MIE), at least one source is both
+    -- pending and individually enabled (mip and mie), and no csr write is in flight.
+    -- EX still has to see a valid instruction before it accepts (take_irq).
+    irq_req <= mstatus_mie and any_pending and not csr_busy;
 end Behavioral;
