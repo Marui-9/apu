@@ -25,6 +25,7 @@ use IEEE.STD_LOGIC_1164.ALL;
 -- Uncomment the following library declaration if using
 -- arithmetic functions with Signed or Unsigned values
 use IEEE.NUMERIC_STD.ALL;
+use work.config_pkg.all;   -- address map
 
 -- Uncomment the following library declaration if instantiating
 -- any Xilinx leaf cells in this code.
@@ -50,7 +51,8 @@ entity mmio is
         
         uart_tx : out std_logic;
         rdata : out std_logic_vector(31 downto 0);
-        clint_mtip : out std_logic
+        clint_mtip : out std_logic;
+        clint_msip : out std_logic
     );
 end mmio;
 
@@ -82,7 +84,8 @@ begin
         addr_clint => addr(15 downto 0),
         wdata_clint => wdata,
         rdata_clint => bus_rdata_clint,
-        clint_mtip => clint_mtip
+        clint_mtip => clint_mtip,
+        clint_msip => clint_msip
     );
         instance_dmem : entity work.dmem
         generic map (
@@ -114,10 +117,11 @@ begin
             uart_tx => uart_tx,
             uart_rx => uart_rx
         );
-    --these outside of process
-    sel_dmem_next  <= '1' when addr >= x"80000000" else '0';
-    sel_clint_next <= '1' when addr >= x"02000000" and addr < x"80000000" else '0';
-    sel_uart_next  <= '1' when addr >= x"01000000" and addr < x"02000000" else '0';
+
+    -- exact regions, no aliasing: anything else selects nothing (ex already trapped it)
+    sel_dmem_next  <= '1' when in_mem(addr, ADDR_WIDTH) else '0';
+    sel_clint_next <= '1' when in_region(addr, CLINT_BASE, CLINT_BITS) else '0';
+    sel_uart_next  <= '1' when in_region(addr, UART_BASE, UART_BITS) else '0';
     
     dmem_re  <= re when sel_dmem_next  = '1' else '0';
     dmem_we  <= we when sel_dmem_next  = '1' else "0000";
@@ -129,7 +133,7 @@ begin
         -- the address decode here does not need a reset, 
         --and the peripherals do resets on their own
        --clint_mtip <= '0'; -- already assigned
-            -- dmem
+            -- 
         if rising_edge(clk) then
             if rst = '1' then
                 sel_dmem_reg  <= '0';

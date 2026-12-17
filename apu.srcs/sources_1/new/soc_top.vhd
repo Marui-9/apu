@@ -33,7 +33,8 @@ use IEEE.STD_LOGIC_1164.ALL;
 use IEEE.NUMERIC_STD.ALL;
 
 entity soc is
-    generic ( INIT_FILE : string := "test.mem";
+    --generic ( INIT_FILE : string := "test.mem";
+    generic ( INIT_FILE : string := "test1.mem"; -- test.mem does not exist, test1.mem is in the project
               MEM_SIZE : positive := 14; -- substitutes ADDR_WIDTH
               CLK_FREQ : integer := 100000000;
               BAUD_RATE : integer := 115200
@@ -57,10 +58,12 @@ architecture Behavioral of soc is
     signal bus_wdata : std_logic_vector(31 downto 0);
     signal bus_rdata : std_logic_vector(31 downto 0);
     --
-    signal clint_mtip : std_logic; -- will later connect to core interrupt input
+    signal clint_mtip : std_logic; -- clint -> core, becomes mip bit 7
+    signal clint_msip : std_logic; -- clint -> core, becomes mip bit 3
 
 begin
     instance_core : entity work.core
+        generic map ( MEM_SIZE => MEM_SIZE )
         port map (
             clk => clk, rst => rst,
             imem_rdata => imem_rdata, 
@@ -70,7 +73,9 @@ begin
             bus_wdata => bus_wdata, 
             bus_we => bus_we,
             bus_re => bus_re,
-            bus_rdata => bus_rdata
+            bus_rdata => bus_rdata,
+            clint_mtip => clint_mtip,
+            clint_msip => clint_msip
         );
 
     instance_imem : entity work.memory
@@ -101,8 +106,9 @@ begin
             rdata => bus_rdata,
             uart_tx => uart_tx,
             uart_rx => uart_rx,
-            clint_mtip => clint_mtip
+            clint_mtip => clint_mtip,
+            clint_msip => clint_msip
         );
-        
+
 end Behavioral;
 

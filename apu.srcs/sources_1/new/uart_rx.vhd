@@ -43,7 +43,8 @@ entity uart_rx is
         --
         dout : out std_logic_vector(7 downto 0);
         busy : out std_logic;
-        stb : out std_logic
+        stb : out std_logic;
+        ferr : out std_logic   -- with stb: the stop bit was 0, framing error
     );
 end uart_rx;
 
@@ -68,13 +69,16 @@ begin
                 counter <= 0;
                 idx <= 0;
                 stb <= '0';
+                busy <= '0';   -- was only set in idle, one cycle after reset
+                ferr <= '0';
                 rx_state <= idle;
-            else    
+            else
                 case rx_state is
                 when idle =>
                     msg <= (others => '0');
                     stb <= '0';
-                    busy <= '0'; 
+                    ferr <= '0';
+                    busy <= '0';
                     if (rx_clocked = '0') then
                         rx_state <= start;
                     end if;
@@ -107,6 +111,7 @@ begin
                         counter <= 0;
                         dout <= msg;
                         stb <= '1';
+                        ferr <= not rx_clocked;   -- sampled in the middle of the stop bit
                         rx_state <= idle;
                     else
                         counter <= counter +1;

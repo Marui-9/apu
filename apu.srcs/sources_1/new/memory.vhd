@@ -61,14 +61,26 @@ impure function load_hex(fname : string) return mem_t is
     file     f : text open read_mode is fname;   -- file opened at func call and closed when done
     variable l : line;                            -- onw text line from file
     variable m : mem_t := (others => (others => '0'));   -- unused words stay zero
+    variable i : natural := 0;   -- next word to fill
+    variable w : std_logic_vector(31 downto 0);   -- word parsed from the line
+    variable ok : boolean;                        -- the line starts with a hex word
 begin
-    for i in mem_t'range loop    -- one word per file line
-        exit when endfile(f);         -- stop if file is shorter than memory
-        readline(f, l);        
-        hread(l, m(i));     -- parse the read line as hex into 32 bit vector
+    while not endfile(f) loop
+        readline(f, l);
+       -- empty and comment lines do not start with a hex word, so ok is false and they are skipped
+      -- hread : reads hexadecimal text from a file line and converts it to a binary vector
+        hread(l, w, ok);
+        if ok then
+        -- i advances only when a word is actually read
+            assert i < DEPTH report "init file " & fname & " is larger than the memory" severity failure;
+            exit when i = DEPTH;
+            m(i) := w;
+            i := i + 1;
+        end if;
     end loop;
     return m;      -- the whole array becomes the initial value
 end function;
+
 
 
     signal mem : mem_t := load_hex(INIT_FILE);
