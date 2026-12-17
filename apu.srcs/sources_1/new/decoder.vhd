@@ -285,6 +285,8 @@ architecture Behavioral of decoder is
                         ebreak <= '1';
                     elsif inst = x"30200073" then
                         mret <= '1';
+                    elsif inst = x"10500073" then
+                        null;   -- wfi as a nop: allowed by the spec, the defaults are already a nop
                     else
                         case funct3 is
                             when FUNCT3_CSRRW | FUNCT3_CSRRS | FUNCT3_CSRRC |
@@ -296,7 +298,8 @@ architecture Behavioral of decoder is
                                 -- register forms read rs1; immediate forms hold a uimm in that
                                 -- field, which must not trigger load-use stalls
                                 uses_rs1 <= not funct3(2);
-                            when others =>         -- 000 (mret/wfi/... not supported yet), 100
+                            --when others =>         -- 000 (mret/wfi/... not supported yet), 100
+                            when others =>         -- 000 (other system instructions), 100
                                 illegal <= '1';
                         end case;
                     end if;

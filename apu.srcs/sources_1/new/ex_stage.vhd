@@ -18,6 +18,8 @@ entity ex_stage is
     -- interrupt request from trap_unit (masked/allowed there)
     irq_req   : in std_logic;
     irq_cause : in std_logic_vector(4 downto 0);
+    csr_illegal : in std_logic;   -- csr_regfile: id_ex_reg.csr_addr is not an implemented csr
+    mem_size    : in positive;    -- log2 of imem/dmem words, a constant from core's generic
      --
     ex_mem_next : out ex_mem_t;
     taken : out std_logic;
@@ -47,6 +49,14 @@ architecture Behavioral of ex_stage is
     signal mret_en_s  : std_logic;
     signal cause_s    : std_logic_vector(4 downto 0);
     signal tval_s     : unsigned(XLEN-1 downto 0);
+    signal csr_illegal_s : std_logic; -- csr not implemented, or write to a read-only one
+    signal data_misal_s  : std_logic; -- load/store address not aligned to its size
+    signal ld_misal_s    : std_logic;
+    signal st_misal_s    : std_logic;
+    signal if_fault_s    : std_logic; -- pc outside imem
+    signal data_fault_s  : std_logic; -- load/store address outside the address map
+    signal ld_fault_s    : std_logic;
+    signal st_fault_s    : std_logic;
 begin
     --operand muxes: all alu_src_a_t and b cases
     op_a <= id_ex_reg.cur_pc when id_ex_reg.ex.alu_src_a=SRC_A_PC
@@ -102,8 +112,28 @@ begin
 
     ---  traps
     -- every flag is gated by id_ex_reg.valid 
-    illegal_s <= id_ex_reg.illegal;   -- or illegal csr access?
-    exc_s     <= illegal_s or id_ex_reg.ecall or id_ex_reg.ebreak or misaligned_s;
+    --illegal_s <= id_ex_reg.illegal;   -- or illegal csr access?
+    -- addr(11:10) = "11" is read-only space; csr_we_s is already 0 for csrrs/csrrc with x0
+    csr_illegal_s <= id_ex_reg.csr_en and (csr_illegal or
+                     (csr_we_s and id_ex_reg.csr_addr(11) and id_ex_reg.csr_addr(10)));
+    illegal_s <= id_ex_reg.illegal or csr_illegal_s;
+
+    -- half needs bit 0 clear, word needs bits 1:0 clear (alu_result is the address)
+    data_misal_s <= '1' when (id_ex_reg.mem.mem_size(1 downto 0) = "01" and alu_result(0) = '1') or
+                             (id_ex_reg.mem.mem_size(1 downto 0) = "10" and alu_result(1 downto 0) /= "00")
+                    else '0';
+    ld_misal_s <= id_ex_reg.mem.memread  and data_misal_s;
+    st_misal_s <= id_ex_reg.mem.memwrite and data_misal_s;
+
+    -- imem aliases outside its range, so the word fetched there is not real code
+    if_fault_s   <= '0' when in_mem(std_logic_vector(id_ex_reg.cur_pc), mem_size) else '1';
+    data_fault_s <= '0' when is_mapped(std_logic_vector(alu_result), mem_size) else '1';
+    ld_fault_s   <= id_ex_reg.mem.memread  and data_fault_s;
+    st_fault_s   <= id_ex_reg.mem.memwrite and data_fault_s;
+
+    --exc_s     <= illegal_s or id_ex_reg.ecall or id_ex_reg.ebreak or misaligned_s;
+    exc_s     <= illegal_s or id_ex_reg.ecall or id_ex_reg.ebreak or misaligned_s or
+                 ld_misal_s or st_misal_s or if_fault_s or ld_fault_s or st_fault_s;
 
     -- never accept an interrupt on an mret: the trap would overwrite mepc before mret
     -- used it. The interrupt just waits one instruction (irq_req is a level).
@@ -115,15 +145,32 @@ begin
 
     -- an interrupt wins over the instruction's own exception; among exceptions: illegal,
 
+    --cause_s <= irq_cause when take_irq = '1' else
+    --           "00010"   when illegal_s = '1' else
+    --           "00000"   when misaligned_s = '1' else
+    --           "00011"   when id_ex_reg.ebreak = '1' else -- breakpoint for debugging
+    --           "01011"; -- ecall from M-mode
+    -- priority as in the spec: fetch fault, then the instruction's own, then data misaligned, then data fault
     cause_s <= irq_cause when take_irq = '1' else
-               "00010"   when illegal_s = '1' else          
-               "00000"   when misaligned_s = '1' else      
-               "00011"   when id_ex_reg.ebreak = '1' else -- breakpoint for debugging
-               "01011"; -- ecall from M-mode
+               "00001"   when if_fault_s = '1' else
+               "00010"   when illegal_s = '1' else
+               "00000"   when misaligned_s = '1' else
+               "00011"   when id_ex_reg.ebreak = '1' else
+               "01011"   when id_ex_reg.ecall = '1' else
+               "00100"   when ld_misal_s = '1' else
+               "00110"   when st_misal_s = '1' else
+               "00101"   when ld_fault_s = '1' else
+               "00111";  -- store access fault
 
+    --tval_s <= (others => '0')        when take_irq = '1' else
+    --          unsigned(id_ex_reg.inst) when illegal_s = '1' else
+    --          target_s               when misaligned_s = '1' else
+    --          (others => '0');
     tval_s <= (others => '0')        when take_irq = '1' else
+              id_ex_reg.cur_pc       when if_fault_s = '1' else
               unsigned(id_ex_reg.inst) when illegal_s = '1' else
               target_s               when misaligned_s = '1' else
+              alu_result             when (ld_misal_s or st_misal_s or ld_fault_s or st_fault_s) = '1' else  -- the faulting address
               (others => '0');
 
     -- a trap carrier must not redirect the PC, like an ordinary taken branch would:

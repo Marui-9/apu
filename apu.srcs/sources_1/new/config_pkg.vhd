@@ -31,10 +31,48 @@ package config_pkg is
     -- that is for e.g. 27 bits -> 4,75 = 5 covers the whole range, then cast to integer
     constant RST_VEC : std_logic_vector(XLEN-1 downto 0) := x"80000000"; --8000 0000 for spike and smoke test from risc official
                                                                         --(needed to match jal and auipc results to spike)
-    
+
+    -- address map: mmio decodes it, ex raises access faults outside it.
+    -- a region is 2**bits bytes at a base aligned to that size
+    constant UART_BASE  : std_logic_vector(31 downto 0) := x"01000000";
+    constant UART_BITS  : natural := 4;    -- 16 bytes
+    constant CLINT_BASE : std_logic_vector(31 downto 0) := x"02000000";
+    constant CLINT_BITS : natural := 16;   -- 64k bytes
+    -- imem and dmem: 2**mem_size words each, both at rst_vec
+
+    function in_region(a, base : std_logic_vector(31 downto 0); bits : natural) return boolean;
+    function in_mem(a : std_logic_vector(31 downto 0); mem_size : positive) return boolean;
+    -- any region a load or store can reach
+    function is_mapped(a : std_logic_vector(31 downto 0); mem_size : positive) return boolean;
+
 end package config_pkg;
 
 --if you need constant functions
 --package body config_pkg is
  -- function/procedure implementations
 --end pkg config_pkg;
+
+package body config_pkg is
+    function in_region(a, base : std_logic_vector(31 downto 0); bits : natural) return boolean is
+        variable hit : boolean := true;
+    begin
+        -- a loop, not a slice: bits may come from a port and this still synthesizes
+        for i in 0 to 31 loop
+            if i >= bits and a(i) /= base(i) then
+                hit := false;
+            end if;
+        end loop;
+        return hit;
+    end function;
+
+    function in_mem(a : std_logic_vector(31 downto 0); mem_size : positive) return boolean is
+    begin
+        return in_region(a, RST_VEC, mem_size + 2);   -- +2: words to bytes
+    end function;
+
+    function is_mapped(a : std_logic_vector(31 downto 0); mem_size : positive) return boolean is
+    begin
+        return in_mem(a, mem_size) or in_region(a, UART_BASE, UART_BITS)
+               or in_region(a, CLINT_BASE, CLINT_BITS);
+    end function;
+end package body config_pkg;

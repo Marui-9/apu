@@ -36,6 +36,7 @@ architecture Behavioral of id_stage is
     signal csr_en      : std_logic;
     signal csr_op      : funct3_t;
     signal csr_addr    : std_logic_vector(11 downto 0);
+    signal ecall, ebreak, illegal, mret : std_logic;
 begin
         instance_regfile: entity work.register_file
         port map (
@@ -74,13 +75,14 @@ begin
             uses_rs1    => uses_rs1,  
             uses_rs2  => uses_rs2,   
             fence => open,
-            ecall => open,
-            ebreak => open,
+            ecall => ecall,
+            ebreak => ebreak,
+            mret => mret,
             csr_en => csr_en,
             csr_addr => csr_addr,
             csr_op => csr_op,
-            illegal => open   -- until traps exist
-    
+            illegal => illegal
+
         );
         id_ex_next <= (
             valid => if_id_reg.valid, 
@@ -97,6 +99,10 @@ begin
             wb  => (regwrite => regwrite, wb_sel => wb_sel),
             csr_en => csr_en,
             csr_op => csr_op,
-            csr_addr => csr_addr
+            csr_addr => csr_addr,
+            ecall => ecall,
+            ebreak => ebreak,
+            illegal => illegal,
+            instr_is_mret => mret
         );
 end Behavioral;

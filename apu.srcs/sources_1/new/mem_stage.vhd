@@ -82,7 +82,12 @@ begin
         inst      => ex_mem_reg.inst,
         csr_we    => ex_mem_reg.csr_we,
         csr_addr  => ex_mem_reg.csr_addr,
-        csr_wdata => ex_mem_reg.csr_wdata
+        csr_wdata => ex_mem_reg.csr_wdata,
+        trap_en    => ex_mem_reg.trap_en,
+        trap_irq   => ex_mem_reg.trap_irq,
+        trap_cause => ex_mem_reg.trap_cause,
+        trap_tval  => ex_mem_reg.trap_tval,
+        mret_en    => ex_mem_reg.mret_en
     );
 end Behavioral;
 
