@@ -144,13 +144,7 @@ begin
     trap_detect <= trap_en_s or mret_en_s;
 
     -- an interrupt wins over the instruction's own exception; among exceptions: illegal,
-
-    --cause_s <= irq_cause when take_irq = '1' else
-    --           "00010"   when illegal_s = '1' else
-    --           "00000"   when misaligned_s = '1' else
-    --           "00011"   when id_ex_reg.ebreak = '1' else -- breakpoint for debugging
-    --           "01011"; -- ecall from M-mode
-    -- priority as in the spec: fetch fault, then the instruction's own, then data misaligned, then data fault
+-- priority is first fetch fault, then the instruction's own, then data misaligned, then data fault
     cause_s <= irq_cause when take_irq = '1' else
                "00001"   when if_fault_s = '1' else
                "00010"   when illegal_s = '1' else
@@ -162,10 +156,6 @@ begin
                "00101"   when ld_fault_s = '1' else
                "00111";  -- store access fault
 
-    --tval_s <= (others => '0')        when take_irq = '1' else
-    --          unsigned(id_ex_reg.inst) when illegal_s = '1' else
-    --          target_s               when misaligned_s = '1' else
-    --          (others => '0');
     tval_s <= (others => '0')        when take_irq = '1' else
               id_ex_reg.cur_pc       when if_fault_s = '1' else
               unsigned(id_ex_reg.inst) when illegal_s = '1' else
