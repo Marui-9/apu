@@ -30,10 +30,8 @@ use IEEE.NUMERIC_STD.ALL;
 --library UNISIM;
 --use UNISIM.VComponents.all;
 
--- Forwards the NEW csr value of an older, not yet committed csr write to the
--- csr instruction in EX. Same idea as fw_unit but keyed on the 12-bit csr
--- address and enabled by csr_we. The gpr operand of the csr instruction is
--- still forwarded by fw_unit.
+-- forwards the NEW csr value of an older, not yet committed csr write to the csr instruction in ex. 
+--gpr operand of the csr instruction is still forwarded by fw_unit.
 entity csr_fw_unit is
   Port (
     csr_rdata   : in unsigned(XLEN-1 downto 0); -- csr_regfile read for id_ex_reg.csr_addr

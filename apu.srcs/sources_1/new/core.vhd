@@ -34,11 +34,14 @@ use IEEE.NUMERIC_STD.ALL;
 --use UNISIM.VComponents.all;
 
 entity core is
+    generic ( MEM_SIZE : positive := 14 );   -- log2 of imem/dmem words, for the access fault checks
     port(
     clk : in std_logic;
     rst: in std_logic; --active high
     imem_rdata : in std_logic_vector(31 downto 0);
-    bus_rdata : in std_logic_vector(31 downto 0); 
+    bus_rdata : in std_logic_vector(31 downto 0);
+    clint_mtip : in std_logic := '0';   -- machine timer interrupt from the clint -> mip bit 7
+    clint_msip : in std_logic := '0';   -- machine software interrupt from the clint -> mip bit 3
     --
     imem_addr : out unsigned(31 downto 0);
     bus_addr : out std_logic_vector(31 downto 0);
@@ -58,7 +61,7 @@ architecture Behavioral of core is
 -- csr read (EX) and its forwarding
     signal csr_rdata   : unsigned(XLEN-1 downto 0);  -- csr_regfile read for id_ex_reg.csr_addr
     signal old_csr_fwd : unsigned(XLEN-1 downto 0);  -- csr_fw_unit -> ex_stage
-    signal mip_s       : unsigned(XLEN-1 downto 0) := (others => '0');  -- pending interrupts, none yet
+    signal mip_s       : unsigned(XLEN-1 downto 0);  -- pending interrupts: bit 3 = msip, bit 7 = mtip; meip (11) not driven yet
 --pipeline registers
     signal if_id_next : if_id_t; --next is what is computed by the stage
     signal if_id_reg : if_id_t; -- reg is what the pip register contains
@@ -72,10 +75,20 @@ architecture Behavioral of core is
     signal uses_rs1 : std_logic;
     signal uses_rs2 : std_logic;
 --
-    signal stall         : std_logic;            -- hazard unit: hold PC + IF/ID, bubble ID/EX
-    signal flush         : std_logic;                   -- EX taken -> bubble IF/ID + IDEX
-    signal branch_target : unsigned(XLEN-1 downto 0);  -- EX: pc_next when flush
-    signal wb_data       : unsigned(XLEN-1 downto 0); -- WB mux -> regfile rd_data 
+    signal stall         : std_logic;  -- hazard unit: hold PC + if/id, bubble id/ex
+    signal flush         : std_logic;                   -- EX taken -> bubble IF/ID + ID/EX
+    signal branch_target : unsigned(XLEN-1 downto 0);  -- ex: pc_next when flush
+    signal wb_data       : unsigned(XLEN-1 downto 0); -- WB mux -> regfile rd_data
+-- traps
+    signal trap_detect   : std_logic;   -- IN EX: carrier detected -> bubble the two younger instructions
+    signal trap_taken    : std_logic;       -- trap_unit (WB): redirect PC, bubble the two younger again
+    signal trap_target   : unsigned(XLEN-1 downto 0);  -- mtvec(+4*cause) or mepc
+    signal mcause_val    : unsigned(XLEN-1 downto 0);  -- 32-bit mcause for the csr regfile
+    signal irq_req       : std_logic;                  -- trap_unit -> EX: accept an interrupt on a valid instruction
+    signal irq_cause     : std_logic_vector(4 downto 0);
+    signal mtvec_s, mepc_s, mie_s : unsigned(XLEN-1 downto 0);  -- csr regfile -> trap_unit
+    signal mstatus_mie_s : std_logic;
+    signal csr_illegal_s : std_logic;   -- csr regfile -> ex: csr_addr in ex is not implemented
 begin
     instance_if: entity work.if_stage
         port map (
@@ -84,11 +97,15 @@ begin
         stall         => stall,
         flush         => flush,
         branch_target => branch_target,
+        trap_taken    => trap_taken,
+        trap_target   => trap_target,
         imem_rdata    => imem_rdata,
         pc_next       => pc_next,
         if_id_next    => if_id_next
     );
     imem_addr <= pc_next; -- outside clocked process: combinatorial and immediate
+
+    mip_s <= (3 => clint_msip, 7 => clint_mtip, others => '0');
     
     instance_id : entity work.id_stage
         port map(
@@ -108,9 +125,14 @@ begin
         rs2_fwd => rs2_fwd,
         old_csr_fwd => old_csr_fwd,
         id_ex_reg   => id_ex_reg,
-        ex_mem_next => ex_mem_next,    
+        irq_req     => irq_req,
+        irq_cause   => irq_cause,
+        csr_illegal => csr_illegal_s,
+        mem_size    => MEM_SIZE,
+        ex_mem_next => ex_mem_next,
         taken       => flush,      --core's flush signal
-        target      => branch_target   -- goes to if_stage's PC mux
+        target      => branch_target,   -- goes to if_stage's PC mux
+        trap_detect => trap_detect
     );
     instance_mem : entity work.mem_stage
     port map (
@@ -136,8 +158,9 @@ begin
         rs1_fwd    => rs1_fwd, 
         rs2_fwd    => rs2_fwd
     );
-    -- csr read in EX, write at commit (mem_wb register). No same-cycle bypass inside
-    -- the regfile: csr_fw_unit covers the producers in ex_mem and mem_wb.
+--csr read in EX, write at mem_wb register
+ -- csr_fw_unit covers the producers in ex_mem and mem_wb (so no bypass in regfile itself
+ -- to handle same cycle read and write)
     instance_csr_regfile : entity work.csr_regfile
     port map (
         clk     => clk,
@@ -147,8 +170,34 @@ begin
         we      => mem_wb_reg.csr_we,
         waddr   => mem_wb_reg.csr_addr,
         wdata   => mem_wb_reg.csr_wdata,
-        mip_in  => mip_s,             -- tied to 0; to be driven by the clint once interrupts exist
-        illegal => open               -- until traps exist
+        mip_in  => mip_s,     -- bit 3 = clint msip, bit 7 = clint mtip
+        trap_we       => mem_wb_reg.trap_en,
+        mret_we       => mem_wb_reg.mret_en,
+        trap_pc       => mem_wb_reg.cur_pc,
+        trap_mcause   => mcause_val,
+        trap_mtval    => mem_wb_reg.trap_tval,
+        mtvec_o       => mtvec_s,
+        mepc_o        => mepc_s,
+        mie_o         => mie_s,
+        mstatus_mie_o => mstatus_mie_s,
+        --illegal => open    -- until the csr illegal check is used in EX
+        illegal => csr_illegal_s
+    );
+    
+    instance_trap_unit : entity work.trap_unit
+    port map (
+        mem_wb_reg  => mem_wb_reg,
+        ex_mem_reg  => ex_mem_reg,
+        mtvec       => mtvec_s,
+        mepc        => mepc_s,
+        mie         => mie_s,
+        mip         => mip_s,
+        mstatus_mie => mstatus_mie_s,
+        trap_taken  => trap_taken,
+        trap_target => trap_target,
+        mcause_val  => mcause_val,
+        irq_req     => irq_req,
+        irq_cause   => irq_cause
     );
     instance_csr_fw : entity work.csr_fw_unit
     port map (
@@ -182,13 +231,13 @@ begin
             --one if per pipeline register for three possible cases: reset, flush, stall, normal
             
             --fetch decode does nothing if flush or reset
-             if rst = '1' or flush = '1' then
-                if_id_reg <= if_id_bubble;     -- for wrong instructions fetched at branch
+             if rst = '1' or flush = '1' or trap_detect = '1' or trap_taken = '1' then
+                if_id_reg <= if_id_bubble;     -- for wrong instructions fetched at branch / younger than a trap
              elsif stall = '0' then
                 if_id_reg <= if_id_next;  -- if stall =1 then do nothing
              end if;                            
              --decode execute 
-             if rst = '1' or flush = '1' or stall = '1' then
+             if rst = '1' or flush = '1' or stall = '1' or trap_detect = '1' or trap_taken = '1' then
                 id_ex_reg <= id_ex_bubble;     -- flush: wrong branch; stall: load-then-use hazard bubble
             else
                 id_ex_reg <= id_ex_next;

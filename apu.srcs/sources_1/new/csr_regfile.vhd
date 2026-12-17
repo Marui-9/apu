@@ -44,9 +44,24 @@ entity csr_regfile is
         wdata    : in  unsigned(XLEN-1 downto 0);
         -- external pending interrupts (from clint): bit 3 msip, 7 mtip, 11 meip
         mip_in   : in  unsigned(XLEN-1 downto 0);
+        -- hardware trap write port, driven by mem_wb_reg when the carrier commits.
+        -- Separate from we/waddr/wdata: it updates several csrs in one clock edge.
+        trap_we     : in  std_logic;                    -- trap: mepc, mcause, mtval, MPIE<=MIE, MIE<=0
+        mret_we     : in  std_logic;                    -- mret: MIE<=MPIE, MPIE<=1
+        trap_pc     : in  unsigned(XLEN-1 downto 0);    -- value for mepc
+        trap_mcause : in  unsigned(XLEN-1 downto 0);    -- value for mcause (already widened)
+        trap_mtval  : in  unsigned(XLEN-1 downto 0);    -- value for mtval
         --
-        rdata   : out unsigned(XLEN-1 downto 0);
-        illegal  : out std_logic   -- read of unimplemented CSR, or access to read-only one
+        rdata  : out unsigned(XLEN-1 downto 0);
+        -- always-on views for trap_unit (read at WB, no forwarding needed: all older
+        -- instructions have already committed)
+        mtvec_o       : out unsigned(XLEN-1 downto 0);
+        mepc_o        : out unsigned(XLEN-1 downto 0);
+        mie_o         : out unsigned(XLEN-1 downto 0);
+        mstatus_mie_o : out std_logic;
+
+        --illegal : out std_logic   -- read of unimplemented CSR, or access to read-only one
+        illegal : out std_logic   -- raddr is not an implemented csr (read-only check is in ex)
     );
 end csr_regfile;
 
@@ -66,6 +81,11 @@ architecture Behavioral of csr_regfile is
     constant A_CYCLE : std_logic_vector(11 downto 0) := x"C00";
     constant A_CYCLEH : std_logic_vector(11 downto 0) := x"C80";
     constant A_MHARTID : std_logic_vector(11 downto 0) := x"F14";
+    -- read as zero, so software can probe them without trapping
+    constant A_MVENDORID : std_logic_vector(11 downto 0) := x"F11";
+    constant A_MARCHID   : std_logic_vector(11 downto 0) := x"F12";
+    constant A_MIMPID    : std_logic_vector(11 downto 0) := x"F13";
+    constant A_MSTATUSH  : std_logic_vector(11 downto 0) := x"310";
 
     -- masks: writable bits only
     constant MSTATUS_MASK : unsigned(XLEN-1 downto 0) := x"00000088"; -- MIE(3), MPIE(7)
@@ -91,6 +111,11 @@ begin
     -- mpp is hardwired to machine mode (bits 12:11 = 11)
     mstatus_rd <= mstatus or x"00001800";
 
+    mtvec_o       <= mtvec;
+    mepc_o        <= mepc;
+    mie_o         <= mie;
+    mstatus_mie_o <= mstatus(3);
+
     --read
     process(raddr, mstatus_rd, mie, mtvec, mscratch, mepc, mcause, mtval, mcycle, mip_in)
     begin
@@ -109,6 +134,7 @@ begin
             when A_MCYCLE | A_CYCLE   => rdata <= mcycle(31 downto 0);
             when A_MCYCLEH | A_CYCLEH => rdata <= mcycle(63 downto 32);
             when A_MHARTID  => rdata <= (others => '0');
+            when A_MVENDORID | A_MARCHID | A_MIMPID | A_MSTATUSH => rdata <= (others => '0');
             when others     => r_hit <= '0';
         end case;
     end process;
@@ -117,7 +143,9 @@ begin
     w_ro <= '1' when waddr(11 downto 10) = "11" else '0';
 
     -- illegal: read of unimplemented reg or a write in read-only field
-    illegal <= (not r_hit) or (we and w_ro);
+    --illegal <= (not r_hit) or (we and w_ro);
+    -- we/waddr belong to the instruction in wb, not to the one reading raddr in ex
+    illegal <= not r_hit;
 
     --write
     process(clk)
@@ -148,6 +176,18 @@ begin
                         when A_MCYCLEH  => mcycle(63 downto 32) <= wdata;
                         when others     => null;  -- misa, mip, mhartid: writes ignored (WARL)
                     end case;
+                end if;
+
+                -- the trap carrier instruction has csr_we = 0
+                if trap_we = '1' then
+                    mepc       <= trap_pc and MEPC_MASK;
+                    mcause     <= trap_mcause;
+                    mtval      <= trap_mtval;
+                    mstatus(7) <= mstatus(3); -- MPIE <= MIE
+                    mstatus(3) <= '0'; -- MIE  <= 0
+                elsif mret_we = '1' then
+                    mstatus(3) <= mstatus(7); -- MIE  <= MPIE
+                    mstatus(7) <= '1'; -- MPIE <= 1
                 end if;
             end if;
         end if;

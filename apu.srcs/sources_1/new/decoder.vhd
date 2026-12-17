@@ -153,15 +153,15 @@ architecture Behavioral of decoder is
                     uses_rs1 <= '1';
                     uses_rs2 <= '1';
                 when OPCODE_MISC_MEM =>
-                    -- FENCE orders memory and I/O accesses, FENCE.I (Zifencei) makes earlier stores
-                    -- visible to later instruction fetches. Both are NOPs on this core:
-                    --  - FENCE: single in-order hart, no caches or write buffers, so every load,
-                    --    store and device access already completes in program order.
-                    --  - FENCE.I: instruction memory is a separate, read-only memory (no store can
-                    --    change it), so there is nothing to synchronize. If instruction memory ever
-                    --    becomes writable, FENCE.I must flush the pipeline and refetch from pc+4.
-                    -- The reserved fields (imm, rs1, rd) are ignored, as the spec asks for forward
-                    -- compatibility.
+             -- FENCE orders memory and i/o accesses, FENCE.I (zifencei) makes earlier stores
+                    -- visible to later instruction fetches. Both are nops on this core:
+                    --  - FENCE: not needed since the core is a single in-order hart, no caches or write buffers, so every load,
+                          -- store and device access already completes in program order.
+                    --  - FENCE.I: not needed since instruction memory is a separate, read-only memory
+                        -- that is never reached by stores. self modifying code is not supported. If instruction memory ever
+                        --    becomes writable, FENCE.I must flush the pipeline and refetch from pc+4.
+                        --the reserved fields (imm, rs1, rd) are ignored
+                    
                     case funct3 is
                         when "000" | "001" => fence <= '1'; -- FENCE / FENCE.TSO / PAUSE, FENCE.I
                         when others => illegal <= '1';      -- "010" CBO.* (Zicbom) not implemented
