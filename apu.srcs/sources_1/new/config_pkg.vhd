@@ -38,6 +38,12 @@ package config_pkg is
     constant UART_BITS  : natural := 4;    -- 16 bytes
     constant CLINT_BASE : std_logic_vector(31 downto 0) := x"02000000";
     constant CLINT_BITS : natural := 16;   -- 64k bytes
+    constant GPU_REGS_BASE : std_logic_vector(31 downto 0) := x"03000000";
+    constant GPU_REGS_BITS : natural := 8;    -- 256 bytes
+    constant GPU_IMEM_BASE : std_logic_vector(31 downto 0) := x"03010000";
+    constant GPU_IMEM_BITS : natural := 12;   -- 4k bytes
+    constant WINDOW_BASE   : std_logic_vector(31 downto 0) := x"90000000";
+    constant WINDOW_BITS   : natural := 16;   -- 64k bytes, shared with the gpu
     -- imem and dmem: 2**mem_size words each, both at rst_vec
 
     function in_region(a, base : std_logic_vector(31 downto 0); bits : natural) return boolean;
@@ -56,7 +62,6 @@ package body config_pkg is
     function in_region(a, base : std_logic_vector(31 downto 0); bits : natural) return boolean is
         variable hit : boolean := true;
     begin
-        -- a loop, not a slice: bits may come from a port and this still synthesizes
         for i in 0 to 31 loop
             if i >= bits and a(i) /= base(i) then
                 hit := false;
@@ -72,7 +77,11 @@ package body config_pkg is
 
     function is_mapped(a : std_logic_vector(31 downto 0); mem_size : positive) return boolean is
     begin
-        return in_mem(a, mem_size) or in_region(a, UART_BASE, UART_BITS)
-               or in_region(a, CLINT_BASE, CLINT_BITS);
+        return in_mem(a, mem_size)
+            or in_region(a, UART_BASE,     UART_BITS)
+            or in_region(a, CLINT_BASE,    CLINT_BITS)
+            or in_region(a, GPU_REGS_BASE, GPU_REGS_BITS)
+            or in_region(a, GPU_IMEM_BASE, GPU_IMEM_BITS)
+            or in_region(a, WINDOW_BASE,   WINDOW_BITS);
     end function;
 end package body config_pkg;
