@@ -1,0 +1,140 @@
+Steps per GPU execution
+
+1. CPU sets up the data (by sw instructions at specific addresses)
+    a. put input data in shared window, also writing the base addresses 
+        reminder: shared window is 64KiB and starts at 0x9000_0000
+        argument table is at the start of the window, has pointers (=base addresses) 
+        to inputs at the start. 
+        -> &a at 0x9000_0000
+           &b at 0x9000_0004 
+           &c at 0x9000_0008 (&c is address where to put results)
+        the input arrays themselves are at the base addresses written
+
+    b. put gpu kernel in gpu imem (at 0x0301_0000)
+        gpu imem takes only whole word writes (no sb or sh)
+
+    c. put launch params in gpu_regs (at 0x0300_0000)
+    Each register is 32 bits and addresses count bytes, so consecutive registers are 4 apart
+        CTRL at 0x0300_0000 
+        STATUS at 0x0300_0004  
+        KERNEL_PC at 0x0300_0008 address of the first kernel instruction in gpu_imem
+        BLOCK_DIM at 0x0300_000C threads per block, 1-16
+        GRID_DIM  at 0x0300_0010 number of blocks
+        ARG_PTR  at 0x0301_0014  address of the argument table in the window
+       (any writes are ignored while gpu STATUS.BUSY = 1)
+
+2. CPU writes the control register of GPU to START (bit 0) and IRQ_EN (bit 2)
+
+3. the write to the control register is turned into a one cycle start pulse
+    DONE and ERROR are cleared if any, and counters are reset
+    KERNEL_PC, BLOCK_DIM, GRID_DIM, ARG_PTR stay as outputs constant for the SM to read 
+    if block dim is > 16 or grid dim =0, set error
+
+4. top-level gpu scheduler (block scheduler) runs the blocks one after another
+    on start set busy =1 and give 0 to the current block, then 1 to the next and so on
+    a block with it's valid=1 and id=n is passed to the SM
+    give a bloc, then wait for SM asserting block_done, then give the next, 
+    until block n = GRID_DIM
+
+5. SM takes the block (it can accept a block when signaling block_ready=1 
+                        = all warps are IDLE)
+
+-- Inside SM --
+    1. The warp scheduler takes the block and sets up the warps
+        each warp gets pc = kernel_pc, mask=1111 (different if block dim not multiple of 4)
+        and state=READY
+        
+    2. The warps are put into a table of 4 (since block dim = 16 and 4 threads per warp, 
+        every block fills the table once)
+    
+    3. At every cycle, a ready warp is picked and the instruction is fetched. 
+        picked = warp issued --> issue_warp (warp id), issue_pc, issue_mask (these three are 
+        propagated like cur_pc was in the cpu)
+
+    4. the decoder decodes the instruction it receives
+
+    5. the decoder produces the control signals for all 4 execution lanes at once
+        the control signals are shared by all 4 lanes. 
+        remember each thread has its own 32 registers -> reg addr = warp_n & register_n
+        (here & means bit concatenation: warp 2, x4:"10" & "00100" = "1000100" = 68  = 2*32 + 4)
+        lane i gets the registers of thread 4*warp + i 
+        so warp 0 -> threads 0, 1, 2, 3 in parallel, lane 0 sees threads 0, 4, 8, 12.
+        the cpu decoder will be in part reused
+
+    6. the registers of each thread need to hold rs1 and rs2 in all 4 lanes
+        a source reg value is computed per each lane
+          TID       = 4*warp + lane
+          GID       = gid_base + TID
+          BLOCK_ID, BLOCK_DIM, GRID_DIM, ARG_PTR = the same in every lane
+
+
+    -- in each lane --
+    
+        it is basically one execute stage
+        operand b = rs2_data or imm (use_imm)
+        alu_op selects the result:
+            add sub and or slt slli srai lui     -> ALU, 1 cycle
+            mul (bits 31:0), mulq (bits 47:16)  -> multiplier, pipelined, a few cycles
+            sreg                                 -> sreg_value
+        for loads/stores the result is the address: rs1 + imm
+        flags for the SM: rs1_nonzero (pred), rs1_eq_rs2 (beq, bne)
+        masked-off lanes compute too, the mask only blocks their writes in steps 7 and 8
+        each lane produces a 32-bit value to write into rd. 
+
+    -- end of in each lane-- 
+
+    7. branches and mask instructions 
+        beq/bne: compare rs1_eq_rs2 of the lanes (only active ones if some are masked off)
+        if all agree -> taken or not taken; disagree -> ERROR
+          next_pc = PC + imm if taken, else PC + 4
+        bany: taken if mask /= 0000
+        pred: pred_bits = rs1_nonzero of the 4 lanes, sent to the warp scheduler
+        everything else: next_pc = PC + 4
+
+    8. Memory stage writes the result to the shared window  (both loads and stores)
+        bank = addr(3:2), row = addr(15:4), byte = addr(1:0)
+        each lane should access a differnet bank of the window so all have 1 cycle latency 
+        with no conflicts. 
+        then store: each lane builds its byte enable from size and addr(1:0) like dmem does
+        and puts data in that byte position
+        or load: each bank's word is sent to the lanes that asked for it and then each lane
+        extracts its own byte (with zero extension) from the word or keeps the whole word
+
+    9. write back updates the gpu regfile
+        it has one mux per lane that picks a value to write back 
+        each lane's result is picked between ALU result, multiplier output, 
+        loaded data (wb_sel is set to MEM because it writes back the word from window), 
+        or pc+4 for jal/jalr
+        for most instructions wb copies the ex result
+        then register file is written
+            write_warp = warp,  rd = rd,  wdata(l) = result(l)
+            lane_we(l) = reg_we and mask(l) and (rd /= 0)
+
+    10. retire : the instruction reports back to the warp scheduler, which updates its 
+        pc, mask and state
+            normal, branch, bany -> PC = next_pc,         state READY
+            pred                 -> mask = mask and pred_bits, PC + 4, READY
+            rstm                 -> mask = launch mask,   PC + 4, READY
+            barrier              -> PC + 4,               state AT_BARRIER
+            exit                 ->                       state DONE
+    11. barrier release
+    
+    12. Block is done: next one is ready and SM starts over
+
+-- End of Inside SM --
+
+6. gpu_scheduler receives block_done signal
+    - more blocks left: offer the next block id, back to step 4
+    - last block: busy = 0 and done pulse
+
+7. gpu_regs records the end of the launch
+    - STATUS: BUSY = 0, DONE = 1 (stays 1 until written with 1 or the next START)
+    - CYCLES holds the number of cycles the launch took, INSTRS the warp instructions
+    - gpu_irq = DONE and IRQ_EN, connected to the core's ext_irq (mip bit 11)
+
+8. CPU learns that the GPU has finished, either:
+    a. polling: lw STATUS until bit 1 (DONE) = 1
+    b. interrupt: trap with mcause = 0x8000000B; the handler writes STATUS = 2
+       to clear DONE (otherwise the interrupt is taken again after mret)
+
+9. CPU reads the results from the shared window (port A, ordinary lw)
