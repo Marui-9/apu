@@ -29,11 +29,11 @@ use work.gpu_pkg.all;
 -- regs of all 16 threads: 32 per thread, 4 warps x 4 lanes.
 --(lane=partition of warp address space by existing threads)
 -- one bank per lane (bank = a single memory holding one thread per warp)
--- bank 0 : threads 0, 4, 8, 12, bank 2 : threads 1, 5, 9, 13 [...]  so that each warp touches 4 independent banks (so 1 cycle latency for the entire warp)
+-- bank 0 : threads 0, 4, 8, 12, bank 1 : threads 1, 5, 9, 13 [...]  so that each warp touches 4 independent banks (so 1 cycle latency for the entire warp)
  -- lane i holds the threads 4*w + i, one per warp,
 --so a register's address inside a bank is warp and register number (2 + 5 = 7 bits, 128 entries).
 -- 2 asynchronous read ports (one warp, all lanes), 1 synchronous write port with a write enable per lane.
--- no write-through bypass: regs are never read and written in the same cycle, and diffrent warps never share an address.
+-- no write-through bypass: regs are never read and written in the same cycle, and different warps never share an address.
 entity gpu_regfile is
     port (
         clk        : in  std_logic;
