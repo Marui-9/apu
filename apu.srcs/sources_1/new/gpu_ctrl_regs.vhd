@@ -44,46 +44,46 @@ use work.config_pkg.all;   -- XLEN
 -- the parameters ignore writes while the gpu runs, so the sm sees them constant.
 entity gpu_ctrl_regs is
     port (
-        clk         : in  std_logic;
-        rst         : in  std_logic;
+        clk : in  std_logic;
+        rst : in  std_logic;
         -- from mmio
-        addr        : in  std_logic_vector(GPU_REGS_BITS-1 downto 0);  -- offset inside the region
-        we          : in  std_logic_vector(3 downto 0);                -- byte enables, gated by mmio
-        wdata       : in  std_logic_vector(31 downto 0);
+        addr  : in  std_logic_vector(GPU_REGS_BITS-1 downto 0);  -- offset inside the region
+        we    : in  std_logic_vector(3 downto 0);                -- byte enables, gated by mmio
+        wdata : in  std_logic_vector(31 downto 0);
        
         --from block scheduler
-        busy        : in  std_logic;
-        grid_done   : in  std_logic;   -- 1 cycle pulse, the last block has finished
+        busy      : in  std_logic;
+        grid_done : in  std_logic;   -- 1 cycle pulse, the last block has finished
         -- from the sm
-        sm_error    : in  std_logic;   -- 1 cycle pulse: a lane faulted (bad address, illegal, divergent branch)
-        sm_error_pc : in  unsigned(XLEN-1 downto 0);
-        instr_issued: in  std_logic;    -- 1 cycle pulse per warp instruction issued
+        sm_error     : in  std_logic;   -- 1 cycle pulse: a lane faulted (bad address, illegal, divergent branch)
+        sm_error_pc  : in  unsigned(XLEN-1 downto 0);
+        instr_issued : in  std_logic;    -- 1 cycle pulse per warp instruction issued
         --
         --to mmio
-        rdata       : out std_logic_vector(31 downto 0);
-        irq         : out std_logic;  -- -> core ext_irq (mip bit 11)
+        rdata : out std_logic_vector(31 downto 0);
+        irq   : out std_logic;  -- -> core ext_irq (mip bit 11)
         -- to block scheduler
-        start       : out std_logic;   -- 1 cycle pulse, only for a valid launch
-        abort       : out std_logic;   -- 1 cycle pulse: soft reset or kernel error, warps -> IDLE
+        start : out std_logic;   -- 1 cycle pulse, only for a valid launch
+        abort : out std_logic;   -- 1 cycle pulse: soft reset or kernel error, warps -> IDLE
         -- launch parameters, constant while busy
-        kernel_pc   : out unsigned(XLEN-1 downto 0);
-        block_dim   : out unsigned(4 downto 0);
-        grid_dim    : out unsigned(XLEN-1 downto 0);
-        arg_ptr     : out unsigned(XLEN-1 downto 0)
+        kernel_pc : out unsigned(XLEN-1 downto 0);
+        block_dim : out unsigned(4 downto 0);
+        grid_dim  : out unsigned(XLEN-1 downto 0);
+        arg_ptr   : out unsigned(XLEN-1 downto 0)
     );
 end gpu_ctrl_regs;
 
 architecture Behavioral of gpu_ctrl_regs is
     -- word offsets are the bits 7:2 of the byte offset
-    constant OFF_CTRL: natural := 16#00# / 4;
-    constant OFF_STATUS : natural := 16#04# / 4;
+    constant OFF_CTRL      : natural := 16#00# / 4;
+    constant OFF_STATUS    : natural := 16#04# / 4;
     constant OFF_KERNEL_PC : natural := 16#08# / 4;
     constant OFF_BLOCK_DIM : natural := 16#0C# / 4;
-    constant OFF_GRID_DIM : natural := 16#10# / 4;
-    constant OFF_ARG_PTR : natural := 16#14# / 4;
-    constant OFF_CYCLES : natural := 16#18# / 4;
-    constant OFF_INSTRS : natural := 16#1C# / 4;
-    constant OFF_ERROR_PC : natural := 16#20# / 4;
+    constant OFF_GRID_DIM  : natural := 16#10# / 4;
+    constant OFF_ARG_PTR   : natural := 16#14# / 4;
+    constant OFF_CYCLES    : natural := 16#18# / 4;
+    constant OFF_INSTRS    : natural := 16#1C# / 4;
+    constant OFF_ERROR_PC  : natural := 16#20# / 4;
 
     signal kernel_pc_r, block_dim_r, grid_dim_r, arg_ptr_r : unsigned(XLEN-1 downto 0) := (others => '0');
     signal cycles_r, instrs_r, error_pc_r : unsigned(XLEN-1 downto 0) := (others => '0');

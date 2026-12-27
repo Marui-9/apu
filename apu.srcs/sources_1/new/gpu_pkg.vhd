@@ -36,6 +36,12 @@ package gpu_pkg is
     subtype lane_mask_t is std_logic_vector(N_LANES-1 downto 0);  -- one bit per lane, bit i = lane i
     type lane_word_arr is array (0 to N_LANES-1) of unsigned(XLEN-1 downto 0);  -- one value per lane
 
+    -- shared window banks: word interleaved, bank = addr(3:2), row = addr(15:4)
+    constant N_BANKS : positive := 4;
+    type win_row_arr is array (0 to N_BANKS-1) of std_logic_vector(WINDOW_BITS-5 downto 0);  -- 12-bit row per bank
+    type bank_we_arr is array (0 to N_BANKS-1) of std_logic_vector(3 downto 0);              -- byte enables per bank
+    type bank_word_arr is array (0 to N_BANKS-1) of std_logic_vector(31 downto 0);            -- data word per bank
+
     -- standard instructions use the cpu encodings from core_pkg:
     --   OPCODE_OP     add sub slt or and mul
     --   OPCODE_OP_IMM addi andi slli srai

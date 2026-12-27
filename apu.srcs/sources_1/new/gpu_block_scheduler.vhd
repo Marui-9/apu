@@ -36,7 +36,7 @@ entity gpu_block_scheduler is
     port (
         clk         : in  std_logic;
         rst         : in  std_logic;
-        -- from gpu_regs
+        -- from gpu_ctrl_regs (not the same as gpu_regfile!!)
         start       : in  std_logic; -- 1 cycle pulse
         abort       : in  std_logic;   -- stop now
         grid_dim    : in  unsigned(XLEN-1 downto 0);-- both dims are constants
@@ -44,9 +44,9 @@ entity gpu_block_scheduler is
         -- from sm
         block_ready : in  std_logic;  
         block_done  : in  std_logic;  
-        -- to gpu_regs
+        -- to gpu_ctrl_regs
         busy        : out std_logic; -- STATUS.BUSY bit
-        grid_done   : out std_logic; -- 1 cycle pulse, gpu_regs sets STATUS.DONE bit
+        grid_done   : out std_logic; -- 1 cycle pulse, gpu_ctrl_regs sets STATUS.DONE bit
         -- to sm
         block_valid : out std_logic;                  
         block_id    : out unsigned(XLEN-1 downto 0);
