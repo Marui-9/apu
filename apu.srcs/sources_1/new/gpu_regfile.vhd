@@ -59,9 +59,10 @@ architecture Behavioral of gpu_regfile is
     signal raddr1, raddr2, waddr : natural range 0 to DEPTH-1;
 begin
     --warp in the high bits, register in the low bits: the same address in every lane 
-    raddr1 <= to_integer(unsigned(read_warp  & rs1));
-    raddr2 <= to_integer(unsigned(read_warp  & rs2));
-    waddr  <= to_integer(unsigned(write_warp & rd));
+    -- std_logic_vector'( ) says which "&" to use: gpu_pkg also has arrays of std_logic_vector, so the type would be ambiguous
+    raddr1 <= to_integer(unsigned(std_logic_vector'(read_warp  & rs1)));
+    raddr2 <= to_integer(unsigned(std_logic_vector'(read_warp  & rs2)));
+    waddr  <= to_integer(unsigned(std_logic_vector'(write_warp & rd)));
 
     lanes : for l in 0 to N_LANES-1 generate
         signal bank : bank_t := (others => (others => '0'));

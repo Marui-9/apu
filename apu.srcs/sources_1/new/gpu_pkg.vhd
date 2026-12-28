@@ -35,8 +35,13 @@ package gpu_pkg is
     subtype warp_id_t   is std_logic_vector(1 downto 0);          -- which warp
     subtype lane_mask_t is std_logic_vector(N_LANES-1 downto 0);  -- one bit per lane, bit i = lane i
     type lane_word_arr is array (0 to N_LANES-1) of unsigned(XLEN-1 downto 0);  -- one value per lane
-
-    -- shared window banks: word interleaved, bank = addr(3:2), row = addr(15:4)
+        -- for warp scheduler
+    type warp_state_t is (IDLE, READY, BUSY, AT_BARRIER, DONE);
+    type pc_arr    is array (0 to N_WARPS-1) of unsigned(XLEN-1 downto 0);
+    type mask_arr  is array (0 to N_WARPS-1) of lane_mask_t;
+    type state_arr is array (0 to N_WARPS-1) of warp_state_t;
+    
+        -- shared window banks: word interleaved, bank = addr(3:2), row = addr(15:4)
     constant N_BANKS : positive := 4;
     type win_row_arr is array (0 to N_BANKS-1) of std_logic_vector(WINDOW_BITS-5 downto 0);  -- 12-bit row per bank
     type bank_we_arr is array (0 to N_BANKS-1) of std_logic_vector(3 downto 0);              -- byte enables per bank
