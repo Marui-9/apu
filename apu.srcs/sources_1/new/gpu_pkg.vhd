@@ -51,10 +51,14 @@ package gpu_pkg is
     --   OPCODE_OP     add sub slt or and mul
     --   OPCODE_OP_IMM addi andi slli srai
     --   OPCODE_LUI    lui
-    --   OPCODE_LOAD   lw
+    --   OPCODE_LOAD   lw lbu
     --   OPCODE_STORE  sb sw
     --   OPCODE_BRANCH beq bne (uniform: all active lanes must agree)
+    --   OPCODE_JAL    jal, OPCODE_JALR jalr (jalr: all active lanes must agree on the target)
     -- anything else is illegal on the gpu.
+
+    -- which unit of the lane gives the result (the decoder picks it, wb writes it unless it is a load or jal / jalr)
+    type GPU_EX_T is (EX_ALU, EX_MUL, EX_MULQ, EX_SREG);
 
     -- M extension, only mul (low 32 bits of the product)
     constant FUNCT7_OP_MUL : funct7_t := "0000001";   -- with FUNCT3_OP_ADD_SUB ("000")
